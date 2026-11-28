@@ -15,10 +15,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  # Maikon 28/11: dois jobs (o deploy num job separado acha o pacote) + aviso ao Maikon quando falhar
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -29,6 +27,43 @@ jobs:
         uses: actions/upload-pages-artifact@v4
         with:
           path: '.'
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  # Maikon 28/11: "quero que você informe quando não subir" — se a publicação falhar, o Maikon recebe WhatsApp e e-mail
+  # (grava avisos_publicacao/<site>_<run> com o login do robô; a função avisoPublicacaoFalhou manda). Só roda na falha.
+  aviso:
+    needs: [build, deploy]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout (só o login do robô)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/fb_auth
+      - name: Avisa o Maikon que a atualização não subiu
+        env:
+          PYTHONPATH: scripts/fb_auth
+          MSG: ${{ github.event.head_commit.message || github.event.workflow_run.head_commit.message || 'publicação manual' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          repo, run = os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_RUN_ID']
+          corpo = {'repo': repo, 'run': run, 'url': f'https://github.com/{repo}/actions/runs/{run}',
+                   'commit': (os.environ.get('MSG') or '').split('\n')[0][:200], 'sha': os.environ['GITHUB_SHA'][:7], 'em': int(time.time() * 1000)}
+          u = f"https://justburger-producao-e9b27-default-rtdb.firebaseio.com/avisos_publicacao/{repo.split('/')[1]}_{run}_{os.environ.get('GITHUB_RUN_ATTEMPT','1')}.json"
+          r = urllib.request.Request(u, data=json.dumps(corpo).encode(), method='PUT', headers={'Content-Type': 'application/json'})
+          print(urllib.request.urlopen(r, timeout=30).status)
+          PY
