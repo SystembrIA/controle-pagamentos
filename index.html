@@ -1352,6 +1352,9 @@ document.addEventListener('DOMContentLoaded', async ()=>{
 function carregarDia() {
   const dt = document.getElementById('selData').value;
   if (!dt) return;
+  // Maikon 04/12: dia antigo (antes do que já veio) busca o histórico antes de abrir, para não aparecer vazio
+  if (dt < PG_DESDE && !carregarDia._tentou) { carregarDia._tentou = true; toast('⏳ Buscando o histórico…'); _pgGarante(dt, true).then(() => { if (document.getElementById('selData').value === dt) carregarDia(); }); return; }
+  carregarDia._tentou = false;
   diaAtual = dt;
   getDia(dt);
   ativarListenerDia(dt);
