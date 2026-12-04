@@ -1215,20 +1215,22 @@ function preencherHistorico() {
 /* Maikon 26/10: a leitura pelo canal ao vivo do Firebase às vezes não responde (a tela girava sem fim).
    Se não vier em 8 s, busca o mesmo dado pelo endereço direto do banco (REST), com o login do Hub. */
 let PG_VIA_REST = false;
+/* Maikon 04/12 ("abriu, porém está demorando"): a leitura direta (REST) responde em ~0,1 s; o canal ao vivo às vezes leva 8 s.
+   Agora as duas saem juntas e vale a primeira que responder (antes: esperava 8 s o ao vivo para só então tentar a direta). */
 async function _pgLer(caminho, de, ate) {
   const faixa = !!(de || ate);
   let ref = fbDB.ref(caminho); if (faixa) { ref = ref.orderByKey(); if (de) ref = ref.startAt(de); if (ate) ref = ref.endAt(ate); }
-  try { return await _pgLimite(ref.once('value').then(sn => sn.val()), 8000, 'ao vivo'); }
-  catch (e) {
-    if (e && e.message !== 'ao vivo') throw e;
+  const aoVivo = _pgLimite(ref.once('value').then(sn => sn.val()), 15000, 'ao vivo');
+  const direta = (async () => {
     let auth = '';
     try { auth = await _pgLimite(JbLogin.paramAuth(), 8000, 'login'); } catch (x) {}
     const qs = [auth, faixa ? 'orderBy=' + encodeURIComponent('"$key"') : '', de ? 'startAt=' + encodeURIComponent('"' + de + '"') : '', ate ? 'endAt=' + encodeURIComponent('"' + ate + '"') : ''].filter(Boolean).join('&');
     const r = await _pgLimite(fetch('https://justburger-producao-e9b27-default-rtdb.firebaseio.com/pagamentos_diarios/' + caminho + '.json' + (qs ? '?' + qs : ''), { cache: 'no-store' }), 15000, 'pagamentos');
     if (!r.ok) throw new Error('banco respondeu ' + r.status);
-    PG_VIA_REST = true;
-    return await r.json();
-  }
+    const v = await r.json(); PG_VIA_REST = true; return v;
+  })();
+  return await new Promise((ok, erro) => { let falhas = 0; const f = e => { if (++falhas === 2) erro(e); };
+    aoVivo.then(ok, f); direta.then(ok, f); });
 }
 /* Maikon 27/10: abre só com o mês atual + os últimos 15 dias (era o histórico todo, ~150 dias).
    Período, exportação ou busca com datas mais antigas buscam esses dias na hora. */
@@ -1260,7 +1262,7 @@ async function carregarDadosNuvem() {
           DB[dt] = { saldos: val.saldos||{}, contas: val.contas||{}, travados: val.travados||{} };
         }
         preencherHistorico();
-        setSyncBar('ok', `${Object.keys(data).length} dia(s) carregado(s)${PG_VIA_REST ? ' · caminho alternativo' : ''}`);
+        setSyncBar('ok', `${Object.keys(data).length} dia(s) carregado(s)`);
         resolve();
       })
       .catch(() => {
@@ -1337,7 +1339,7 @@ document.addEventListener('DOMContentLoaded', async ()=>{
   // Informar diretoria (Maikon 20/10): para ele não precisa (é quem recebe) — fica para a Jaqueline, Juliana e Pedro
   if (window.PG_USER === 'justadm') { ['btnInfDir','btnSaldo'].forEach(id=>{ const b=document.getElementById(id); if (b) b.style.display='none'; }); }
   window.PG_ETAPA = 'carregar os pagamentos do banco';
-  try { await _pgLimite(carregarDadosNuvem(), 18000, 'pagamentos'); await _pgLimite(carregarContasBancarias(), 15000, 'contas bancárias'); }
+  try { await Promise.all([_pgLimite(carregarDadosNuvem(), 18000, 'pagamentos'), _pgLimite(carregarContasBancarias(), 15000, 'contas bancárias')]); } // Maikon 04/12: as duas juntas
   catch (e) { _pgTravou('carregar os ' + e.message + ' do banco'); return; }
   document.getElementById('loadingOverlay').style.display='none';
   // por trás, sem segurar a tela: o resto do mês atual + últimos 15 dias
